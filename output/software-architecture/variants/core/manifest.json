@@ -3,6 +3,7 @@
   "domain": "software-architecture-core",
   "domain_family": "software-architecture",
   "variant": "core",
+  "pipeline": "raw",
   "description": "Cheat-sheet curriculum covering absolute fundamentals only",
   "sources": [
     {

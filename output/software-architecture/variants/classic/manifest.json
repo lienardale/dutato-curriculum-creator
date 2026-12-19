@@ -3,6 +3,7 @@
   "domain": "software-architecture-classic",
   "domain_family": "software-architecture",
   "variant": "classic",
+  "pipeline": "raw",
   "description": "Crash-course curriculum focused on core concepts and practical essentials",
   "sources": [
     {

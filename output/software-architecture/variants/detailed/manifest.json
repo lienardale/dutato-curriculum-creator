@@ -3,6 +3,7 @@
   "domain": "software-architecture-detailed",
   "domain_family": "software-architecture",
   "variant": "detailed",
+  "pipeline": "raw",
   "description": "Condensed curriculum covering all major areas with focused content",
   "sources": [
     {

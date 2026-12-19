@@ -3,6 +3,7 @@
   "domain": "software-architecture",
   "domain_family": "software-architecture",
   "variant": "extensive",
+  "pipeline": "raw",
   "description": "Designing maintainable software systems: architecture fundamentals, SOLID and component principles, Clean Architecture, architectural styles, microservices, web application architecture, API design, scalability building blocks, and cloud-native (twelve-factor) operations.",
   "sort_order": 10,
   "sources": [
