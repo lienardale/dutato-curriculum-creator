@@ -25,6 +25,10 @@ Each exercise in `exercises.json`:
 }
 ```
 
+`exercises.json` is a list of `{"topic_path": [...], "exercises": [...]}` entries, **one entry per
+topic**: the uploader numbers the exercises of every entry from 1000, so a second entry for the same
+topic repeats those numbers and is refused (`exercises.duplicate_index`).
+
 ## Exercise Types by Bloom's Level
 
 | Level | Exercise Type | Example |

@@ -84,6 +84,7 @@ from contracts import (
     list_item_files,
     pipeline_mode,
 )
+from lesson_pages import duplicate_index_findings, pages_by_lesson
 from normalize_titles import PREFIX_PATTERNS, is_book_meta
 
 BLOOM_LEVELS = {"remember", "understand", "apply", "analyze", "evaluate", "create"}
@@ -659,6 +660,7 @@ def check_chunks(input_dir: Path, lesson_mode: bool | None = None) -> list[Findi
         lesson_mode = pipeline_mode(input_dir) == PIPELINE_LESSON
 
     structure_path = input_dir / "structure.json"
+    topics: list[dict] = []
     node_paths: set[tuple[str, ...]] = set()
     leaf_paths: set[tuple[str, ...]] = set()
     if structure_path.exists():
@@ -685,7 +687,7 @@ def check_chunks(input_dir: Path, lesson_mode: bool | None = None) -> list[Findi
         except json.JSONDecodeError:
             pass
 
-    by_path: dict[tuple[str, ...], list[int]] = {}
+    paths_with_content: set[tuple[str, ...]] = set()
     for i, chunk in enumerate(chunks):
         content = chunk.get("content", "")
         topic_path = tuple(chunk.get("topic_path") or ())
@@ -719,25 +721,40 @@ def check_chunks(input_dir: Path, lesson_mode: bool | None = None) -> list[Findi
                 "chunks.unknown_topic_path", "error", loc,
                 "topic_path does not match any topic in structure.json",
             ))
-        by_path.setdefault(topic_path, []).append(chunk.get("chunk_index", 0))
+        paths_with_content.add(topic_path)
 
     # Every leaf must have at least one chunk (the silent-drop symptom)
     for leaf in sorted(leaf_paths):
-        if leaf not in by_path:
+        if leaf not in paths_with_content:
             findings.append(Finding(
                 "chunks.empty_topic", "error", " > ".join(leaf),
                 "Leaf topic has no chunks — source_sections did not match any "
                 "extracted content",
             ))
 
-    for topic_path, indices in by_path.items():
-        if sorted(indices) != list(range(len(indices))):
+    # A repeated index is an error (the database refuses the second page), a gap a warning.
+    findings.extend(_contract_findings(
+        f for f in duplicate_index_findings(topics, chunks, _exercise_entries(input_dir))
+        if f.check_id.startswith("chunks.")  # check_exercises reports the others
+    ))
+    for lesson in pages_by_lesson(topics, chunks):
+        indices = sorted(lesson.pages)
+        if indices != list(range(len(indices))):
             findings.append(Finding(
-                "chunks.index_gap", "warning", " > ".join(topic_path),
-                f"chunk_index values {sorted(indices)} are not contiguous from 0",
+                "chunks.index_gap", "warning", "; ".join(lesson.location(indices)),
+                f"chunk_index values {indices} are not contiguous from 0",
             ))
 
     return findings
+
+
+def _exercise_entries(input_dir: Path) -> list[dict]:
+    """exercises.json for the chunks family; [] when absent or invalid (check_exercises reports that)."""
+    path = input_dir / "exercises.json"
+    try:
+        return _load_json(path) if path.exists() else []
+    except json.JSONDecodeError:
+        return []
 
 
 def check_exercises(input_dir: Path) -> list[Finding]:
@@ -748,13 +765,16 @@ def check_exercises(input_dir: Path) -> list[Finding]:
     except json.JSONDecodeError as e:
         return [Finding("exercises.invalid_json", "error", path.name, str(e))]
 
+    topics: list[dict] = []
     title_keys: set[str] = set()
     structure_path = input_dir / "structure.json"
     if structure_path.exists():
-        for topic, _, _ in _walk(_topics_of(_load_json(structure_path))):
+        topics = _topics_of(_load_json(structure_path))
+        for topic, _, _ in _walk(topics):
             if topic.get("title"):
                 title_keys.add(_key(topic["title"]))
 
+    findings.extend(_contract_findings(duplicate_index_findings(topics, [], entries)))
     for e_i, entry in enumerate(entries):
         topic_path = entry.get("topic_path") or []
         loc_base = f"{path.name}[{e_i}] ({' > '.join(topic_path) or 'no topic_path'})"

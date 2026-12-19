@@ -300,6 +300,11 @@ edges, `source_sections: []`) and `chunks.json` (one chunk per page: `topic_path
 the page, `metadata: {lesson_id, page_role, lo_ids, source_units, key_terms, contract_version}`).
 Lesson-mode chunk token gate: warn outside 150–900, error outside 50–2500.
 
+One page per `chunk_index` of a lesson: the database refuses a second one (DuTaTo migration 100),
+so `validate.py` and `upload.py` report it as the error `chunks.duplicate_index`, for pages and for
+exercise pages (index 1000 and up). Topics that share a title are one lesson, because the uploader
+finds a topic by its title. A gap in the indexes stays the warning `chunks.index_gap`.
+
 ## Stage 6 — `questions.py prepare|check` → `questions/<id>.json`
 
 ```json

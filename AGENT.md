@@ -759,6 +759,8 @@ python upload.py upload output/<name>/ --target custom --db-url <url> --db-key <
   user explicitly asks. Lesson-mode mapping (reading_questions, topic_questions, topic_cards,
   topic_exercises) is in `docs/artifacts.md`, "Upload mapping"; missing tables on the target
   are reported and skipped (`skipped_tables`).
+- Two pages of a lesson at one `chunk_index` stop the run before its first write, with or without
+  `--update` and even with `--skip-validation`: the database takes one page per index.
 - `upload_result.json` is written by the script; report `domain_id` and `target` to the user.
 - **Passing failures are retried.** A request that fails on the network, at a gateway or on a
   briefly unavailable server (connection reset, TLS alert, timeout, unresolved host name, a

@@ -34,11 +34,11 @@ python status.py output/<name>/               # FAILED items by id
 | syntheses | `syntheses.*`, `syntheses.verbatim.*` | `synthesize.py` | ids in group, quotes, citation limits, coverage, inference share, terminology, verbatim-copy gates |
 | lessons | `lessons.outline.*`, `lessons.*` (`lesson_words`, `new_terms`, `undefined_terms`, `term_density`, `sentence_*`, `paragraph_long`, `example_missing`, `verbatim.*`, `furniture`, `dangling_reference`, `mid_sentence_start`, `unknown_image`, `pitfalls_count`, `recap_*`, `estimated_minutes`, `title_duplicate`), `lessons.build.*` | `lessons.py` | outline shape, page metrics, verbatim gates, image placeholders, titles, build preconditions |
 | structure | `structure.*` | `validate.py` | depth, levels, prerequisite references / cycles / order, duplicate titles (section coverage skipped in lesson mode) |
-| chunks | `chunks.*` | `validate.py` | topic paths resolve, non-empty content, token band 150–900 (warn) / 50–2500 (error) |
+| chunks | `chunks.*` | `validate.py` | topic paths resolve, non-empty content, token band 150–900 (warn) / 50–2500 (error), two pages of a lesson at one `chunk_index` (`chunks.duplicate_index`, error), index gaps (warn) |
 | questions | `questions.*` | `questions.py` | ids, provenance quotes, embedded placement, prompt hygiene, answer leaks, MCQ flaws, coverage, budgets, variants, exercises |
 | cards | `cards.*` | `cards.py` | ids, counts and types, front/back caps and hygiene, cloze / ordering / discrimination shapes, duplicates across neighbours |
 | critique | `critique.*`, `repair.*` | `validate.py` ← `critique/summary.json` | failing items (`critique.item_failed`: warning here, error at `--stage upload`), stages with author artifacts but no verdict (`critique.pending`), verdict shape, repair bounds |
-| upload | `upload.*` | `upload.py check` | every lesson resolves to a structure leaf, enums, `page_index` ↔ chunk, image files present, lessons without practice content |
+| upload | `upload.*` | `upload.py check` | every lesson resolves to a structure leaf, no repeated `chunk_index` (`chunks.duplicate_index`, `exercises.duplicate_index`), enums, `page_index` ↔ chunk, image files present, lessons without practice content |
 | review | `review.*` | `validate.py` | `approved` boolean present, `validation` block embedded |
 
 Inside critique verdicts the criterion ids are `group.*`, `fidelity.precision` /
