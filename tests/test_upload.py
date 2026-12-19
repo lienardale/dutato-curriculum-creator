@@ -139,6 +139,12 @@ class FakeQuery:
             if any(r.get("id") in taken for r in new):  # primary key: the whole batch is refused
                 raise APIError({"message": "duplicate key value violates unique constraint", "code": "23505",
                                 "hint": None, "details": None})
+            if self.name == "content_chunks":  # DuTaTo migration 100: one row per (topic_id, chunk_index)
+                pages = [(r.get("topic_id"), r.get("chunk_index")) for r in [*rows, *new] if r.get("topic_id")]
+                if len(set(pages)) < len(pages):
+                    raise APIError({"message": "duplicate key value violates unique constraint "
+                                               '"content_chunks_one_row_per_page"', "code": "23505",
+                                    "hint": None, "details": None})
             rows.extend(dict(r) for r in new)
             self.client.writes += len(new)
             return FakeResponse([dict(r) for r in new])
@@ -1826,3 +1832,91 @@ def test_raw_replace_run_replaces_exercises_attached_to_a_topic_without_pages(cu
     run_raw(curriculum_dir, client, update_mode=True, replace_chunks=True)
     new = {r["id"] for r in client.rows("content_chunks") if r["chunk_index"] >= upload.EXERCISE_CHUNK_OFFSET}
     assert len(new) == 5 and new.isdisjoint(old)
+
+
+# ---------------------------------------------------------------------------
+# Two pages of a lesson at one chunk_index: refused before the first write
+# ---------------------------------------------------------------------------
+
+
+def repeat_a_page(input_dir: Path) -> None:
+    chunks = read_json(input_dir / "chunks.json")
+    chunks[2]["chunk_index"] = 0  # the ADR lesson's second page, at the index of its first
+    write_json(input_dir / "chunks.json", chunks)
+
+
+def test_check_detects_a_repeated_chunk_index(lesson_dir: Path):
+    repeat_a_page(lesson_dir)
+    (dup,) = [f for f in upload.check(lesson_dir) if f.check_id == "chunks.duplicate_index"]
+    assert dup.severity == "error"
+    assert dup.location == f"Architecture Leadership > Recording Decisions > {ADR}"
+    assert "index 0 (chunks.json[1], chunks.json[2])" in dup.message
+
+
+@pytest.mark.parametrize("mode", [
+    {}, {"update_mode": True}, {"update_mode": True, "replace_chunks": True}, {"dry_run": True},
+], ids=["plain", "update", "replace", "plan"])
+def test_repeated_chunk_index_stops_the_run_before_the_first_write(lesson_dir: Path, capsys, mode: dict):
+    client = FakeClient()
+    if mode.get("update_mode"):  # an earlier upload: --update would skip or replace its pages
+        run_upload(lesson_dir, client)
+    before, writes, images = snapshot(client), client.writes, len(client.uploads)
+    repeat_a_page(lesson_dir)
+    with pytest.raises(UploadError, match="Upload gates failed") as e:
+        run_upload(lesson_dir, client, **mode)  # --skip-validation does not skip this gate
+    assert e.value.exit_code == 1
+    assert (snapshot(client), client.writes, len(client.uploads)) == (before, writes, images)
+    assert f"[ERROR] chunks.duplicate_index @ Architecture Leadership > Recording Decisions > {ADR}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("update", [False, True])
+def test_preflight_validation_reports_the_repeated_chunk_index(curriculum_dir: Path, capsys, update: bool):
+    client = FakeClient()
+    if update:
+        run_raw(curriculum_dir, client)
+    writes = client.writes
+    chunks = read_json(curriculum_dir / "chunks.json")
+    write_json(curriculum_dir / "chunks.json", chunks + [chunks[0]])
+    with pytest.raises(UploadError, match="Fix the errors above"):
+        run_raw(curriculum_dir, client, update_mode=update, skip_validation=False)
+    assert client.writes == writes
+    assert "chunks.duplicate_index" in capsys.readouterr().out
+
+
+def test_pages_of_two_topics_with_one_title_are_refused_like_the_database_would(curriculum_dir: Path):
+    """Raw mode only warns about the title, but both topics' page 0 would go to the same topic."""
+    structure = read_json(curriculum_dir / "structure.json")
+    chunks = read_json(curriculum_dir / "chunks.json")
+    structure[2]["children"][1]["title"] = structure[0]["children"][1]["title"]
+    chunks[5]["topic_path"] = [structure[2]["title"], structure[0]["children"][1]["title"]]
+    write_json(curriculum_dir / "structure.json", structure)
+    write_json(curriculum_dir / "chunks.json", chunks)
+    assert error_ids(upload.check(curriculum_dir)) == ["chunks.duplicate_index"]
+    client = FakeClient()
+    with pytest.raises(UploadError, match="Upload gates failed"):
+        run_raw(curriculum_dir, client)
+    assert client.writes == 0
+
+    chunks[5]["chunk_index"] = 1  # numbered in one sequence, the same two topics go up
+    write_json(curriculum_dir / "chunks.json", chunks)
+    run_raw(curriculum_dir, client)
+    assert len(client.rows("content_chunks")) == 15
+
+
+def test_exercises_of_two_entries_for_one_lesson_stop_the_run_before_the_first_write(curriculum_dir: Path):
+    exercises = read_json(curriculum_dir / "exercises.json")
+    write_json(curriculum_dir / "exercises.json", exercises + [exercises[0]])
+    assert error_ids(upload.check(curriculum_dir)) == ["exercises.duplicate_index"]
+    client = FakeClient()
+    with pytest.raises(UploadError, match="Upload gates failed"):
+        run_raw(curriculum_dir, client)
+    assert client.writes == 0
+
+
+def test_empty_pages_do_not_count_because_they_are_never_stored(lesson_dir: Path):
+    chunks = read_json(lesson_dir / "chunks.json")
+    write_json(lesson_dir / "chunks.json", chunks + [{**chunks[0], "content": "  "}])
+    assert "chunks.duplicate_index" not in error_ids(upload.check(lesson_dir))
+    client = FakeClient()
+    run_upload(lesson_dir, client)
+    assert len([r for r in client.rows("content_chunks") if r["topic_id"] == client.topic_id(WAD)]) == 1

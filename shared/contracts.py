@@ -34,6 +34,9 @@ PIPELINE_LESSON = "lesson"
 PIPELINE_RAW = "raw"
 PIPELINES = {PIPELINE_LESSON, PIPELINE_RAW}
 
+# upload.py stores exercises as content_chunks rows from this chunk_index on.
+EXERCISE_CHUNK_OFFSET = 1000
+
 # Lesson-mode stages in order: (stage, artifact path relative to output dir,
 # description, optional). Directory artifacts end with "/".
 LESSON_STAGES = [

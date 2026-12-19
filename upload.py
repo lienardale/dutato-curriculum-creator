@@ -68,6 +68,11 @@ same target, so status.py does not report a partial upload as done (``enrich``
 keeps the file: it reads the domain id from it). A plain upload onto a domain
 that already holds topics of this curriculum is refused (``plan`` reports it
 too), since it would insert them a second time.
+
+Repeated pages: the database takes one row per lesson and ``chunk_index``, so two
+pages of a lesson at one index stop every run, ``--update`` included, before its
+first write (``chunks.duplicate_index`` / ``exercises.duplicate_index``).
+``--skip-validation`` does not turn this off.
 """
 
 from __future__ import annotations
@@ -102,6 +107,7 @@ from contracts import (
     CONTRACT_VERSION,
     EMBEDDED_DEFAULT_POSITION,
     EMBEDDED_KINDS,
+    EXERCISE_CHUNK_OFFSET,
     GROUP_ID_RE,
     IMAGE_PLACEHOLDER_RE,
     LESSONS_DIR,
@@ -116,6 +122,7 @@ from contracts import (
     load_json,
     pipeline_mode,
 )
+from lesson_pages import duplicate_index_findings, lookup_title, resolve_topic
 
 console = Console()
 
@@ -128,7 +135,6 @@ TOPIC_QUESTION_PAYLOAD_KEYS = (
     "options", "correct_index", "acceptance", "key_points", "expected_answer", "rationale",
     "feedback", "distractors", "variants", "lo_id", "concept_id", "source_quote", "recap_of",
 )
-EXERCISE_CHUNK_OFFSET = 1000  # exercise-as-chunk rows live at chunk_index >= this
 BATCH_SIZE = 50
 # Reads of "every row of ..." are paged: PostgREST silently caps one response at its
 # max-rows setting (1000 on Supabase), and update mode would re-insert what it did not see.
@@ -391,19 +397,6 @@ def _walk_topics(topics: list[dict], parent_path: list[str] | None = None):
 def _count_topics(topics: list[dict]) -> int:
     """Count total topics including children."""
     return sum(1 + _count_topics(t.get("children", [])) for t in topics)
-
-
-def _lookup_title(path_to_id: Mapping[str, str], title: str | None) -> str | None:
-    """Exact then case-insensitive title lookup in a title -> topic id map."""
-    if not title:
-        return None
-    if title in path_to_id:
-        return path_to_id[title]
-    lower = title.lower()
-    for key, value in path_to_id.items():
-        if key.lower() == lower:
-            return value
-    return None
 
 
 def _lesson_titles(topics: list[dict]) -> dict[str, str]:
@@ -829,8 +822,21 @@ def _check_lesson_practice(
     return findings
 
 
+def _load_exercises(input_dir: Path, findings: list[Finding]) -> list[dict]:
+    """The entries of exercises.json, or [] when it is absent (or invalid: appends a finding)."""
+    path = input_dir / "exercises.json"
+    if not path.exists():
+        return []
+    try:
+        return load_json(path)
+    except json.JSONDecodeError as e:
+        findings.append(Finding("upload.invalid_json", "error", path.name, str(e)))
+        return []
+
+
 def check(input_dir: Path, item_id: str | None = None, **opts: Any) -> list[Finding]:
-    """Upload-side gates that need no database: files load, titles are unique,
+    """Upload-side gates that need no database: files load, titles are unique, no
+    lesson has two pages at one chunk_index (the database refuses the second one),
     image placeholders resolve, and (lesson mode) every practice file maps to a
     structure leaf with resolvable page indices and valid enums.
 
@@ -845,6 +851,7 @@ def check(input_dir: Path, item_id: str | None = None, **opts: Any) -> list[Find
 
     if item_id is None:
         findings.extend(_check_titles(inputs.topics, lesson_mode))
+        findings.extend(duplicate_index_findings(inputs.topics, inputs.chunks, _load_exercises(input_dir, findings)))
         findings.extend(_check_images(inputs.chunks, input_dir))
     if not lesson_mode:
         return findings
@@ -1164,7 +1171,7 @@ def insert_learning_objectives(client: Any, path_to_id: dict[str, str], topics: 
     batch: list[dict] = []
     for topic, _ in _walk_topics(topics):
         objectives = topic.get("learning_objectives", [])
-        topic_id = _lookup_title(path_to_id, topic["title"]) if objectives else None
+        topic_id = lookup_title(path_to_id, topic["title"]) if objectives else None
         if not topic_id:
             continue
         for i, obj in enumerate(objectives):
@@ -1205,11 +1212,11 @@ def insert_prerequisites(client: Any, path_to_id: dict[str, str], topics: list[d
     edges: list[dict] = []
     for topic, _ in _walk_topics(topics):
         prereqs = topic.get("prerequisites", [])
-        topic_id = _lookup_title(path_to_id, topic["title"]) if prereqs else None
+        topic_id = lookup_title(path_to_id, topic["title"]) if prereqs else None
         if not topic_id:
             continue
         for prereq in prereqs:
-            prereq_id = _lookup_title(path_to_id, prereq["topic"])
+            prereq_id = lookup_title(path_to_id, prereq["topic"])
             if not prereq_id or prereq_id == topic_id:
                 continue
             edges.append({
@@ -1275,11 +1282,7 @@ def insert_exercises(
     fallback_book_id = next(iter(source_to_book.values()), None) if source_to_book else None
     batch: list[dict] = []
     for entry in exercises:
-        topic_id = None
-        for title in reversed(entry.get("topic_path", [])):
-            topic_id = _lookup_title(path_to_id, title)
-            if topic_id:
-                break
+        topic_id = resolve_topic(path_to_id, entry.get("topic_path"))
         if not topic_id:
             continue
         for j, ex in enumerate(entry.get("exercises", [])):
@@ -1455,11 +1458,7 @@ def insert_chunks(
         if not content:
             result.skipped += 1
             continue
-        topic_id = None
-        for title in reversed(chunk.get("topic_path", [])):
-            topic_id = _lookup_title(path_to_id, title)
-            if topic_id:
-                break
+        topic_id = resolve_topic(path_to_id, chunk.get("topic_path"))
         if not topic_id:
             result.skipped += 1
             continue
@@ -1639,7 +1638,7 @@ def plan_practice_rows(
     use_exercise_table = bool(tables.get("topic_exercises"))
     for lesson in practice.lessons.values():
         title = lesson_to_title.get(lesson.lesson_id) or lesson.title
-        topic_id = _lookup_title(path_to_id, title)
+        topic_id = lookup_title(path_to_id, title)
         if not topic_id:
             console.print(f"  [yellow]Warning:[/] lesson {lesson.lesson_id!r} matches no topic — practice content skipped")
             continue

@@ -7,7 +7,7 @@ from pathlib import Path
 import validate
 from validate import run_validation
 
-from conftest import read_json, write_json
+from conftest import make_text, read_json, write_json
 
 
 def ids(findings, severity=None):
@@ -358,6 +358,111 @@ def test_chunks_index_gap(curriculum_dir: Path):
     assert "chunks.index_gap" in warnings(run_validation(curriculum_dir, "chunks"))
 
 
+def found(findings, check_id):
+    return [f for f in findings if f.check_id == check_id]
+
+
+def test_chunks_duplicate_index_is_an_error_naming_the_lesson_and_the_index(curriculum_dir: Path):
+    path = curriculum_dir / "chunks.json"
+    chunks = read_json(path)
+    chunks.insert(1, {**chunks[0], "content": make_text(550, seed="second page")})  # both at index 0
+    write_json(path, chunks)
+    findings = run_validation(curriculum_dir, "chunks")
+    (dup,) = found(findings, "chunks.duplicate_index")
+    assert dup.severity == "error"
+    assert dup.location == "Widget Foundations > Intro to Widgets"
+    assert "index 0 (chunks.json[0], chunks.json[1])" in dup.message
+    assert "chunks.index_gap" not in ids(findings)  # a repeat is not a gap
+    assert validate.main([str(curriculum_dir), "--stage", "chunks"]) == 1
+
+
+def test_chunks_duplicate_index_and_a_real_gap_are_told_apart(curriculum_dir: Path):
+    path = curriculum_dir / "chunks.json"
+    chunks = read_json(path)
+    chunks += [{**chunks[0], "chunk_index": i} for i in (3, 3)]  # 0, 3, 3: one repeat, one gap
+    write_json(path, chunks)
+    findings = run_validation(curriculum_dir, "chunks")
+    (dup,) = found(findings, "chunks.duplicate_index")
+    assert "index 3 (chunks.json[10], chunks.json[11])" in dup.message and "index 0" not in dup.message
+    (gap,) = found(findings, "chunks.index_gap")
+    assert gap.severity == "warning" and "[0, 3]" in gap.message
+
+
+def test_chunks_missing_index_counts_as_page_0(curriculum_dir: Path):
+    """The uploader stores a page without a chunk_index at 0."""
+    path = curriculum_dir / "chunks.json"
+    chunks = read_json(path)
+    page = dict(chunks[0])
+    del page["chunk_index"]
+    write_json(path, chunks + [page])
+    (dup,) = found(run_validation(curriculum_dir, "chunks"), "chunks.duplicate_index")
+    assert "index 0 (chunks.json[0], chunks.json[10])" in dup.message
+
+
+def retitle(curriculum_dir: Path, old: str, new: str) -> None:
+    """Rename a leaf in structure.json, chunks.json and exercises.json."""
+    structure = read_json(curriculum_dir / "structure.json")
+    for topic in structure:
+        for leaf in topic["children"]:
+            if leaf["title"] == old:
+                leaf["title"] = new
+    write_json(curriculum_dir / "structure.json", structure)
+    for name in ("chunks.json", "exercises.json"):
+        data = read_json(curriculum_dir / name)
+        for entry in data:
+            entry["topic_path"] = [new if t == old else t for t in entry["topic_path"]]
+        write_json(curriculum_dir / name, data)
+
+
+def test_chunks_of_two_topics_with_one_title_are_counted_together(curriculum_dir: Path):
+    retitle(curriculum_dir, "Gadget Wiring", "Widget Anatomy")  # in two areas, one page 0 each
+    (dup,) = found(run_validation(curriculum_dir, "chunks"), "chunks.duplicate_index")
+    assert dup.severity == "error"
+    assert "Widget Foundations > Widget Anatomy; Gadget Foundations > Widget Anatomy" in dup.message
+    assert "index 0 (chunks.json[1], chunks.json[5])" in dup.message
+
+    # numbered in one sequence they fit, and the second topic does not start with a gap
+    chunks = read_json(curriculum_dir / "chunks.json")
+    chunks[5]["chunk_index"] = 1
+    write_json(curriculum_dir / "chunks.json", chunks)
+    findings = run_validation(curriculum_dir, "chunks")
+    assert not found(findings, "chunks.duplicate_index") and not found(findings, "chunks.index_gap")
+
+
+def test_chunks_of_titles_that_differ_only_in_case(curriculum_dir: Path):
+    """The uploader looks a title up exactly first, so two areas keep their own topic. Under one
+    parent they are one topic to --update, which matches existing topics without case."""
+    retitle(curriculum_dir, "Gadget Wiring", "widget anatomy")
+    assert not found(run_validation(curriculum_dir, "chunks"), "chunks.duplicate_index")
+    retitle(curriculum_dir, "Intro to Widgets", "WIDGET ANATOMY")
+    (dup,) = found(run_validation(curriculum_dir, "chunks"), "chunks.duplicate_index")
+    assert "Widget Foundations > WIDGET ANATOMY; Widget Foundations > Widget Anatomy" in dup.message
+
+
+def test_chunks_exercise_pages_follow_the_same_rule(curriculum_dir: Path):
+    path = curriculum_dir / "chunks.json"
+    chunks = read_json(path)
+    write_json(path, chunks + [{**chunks[1], "chunk_index": i} for i in (1001, 1001)])
+    (dup,) = found(run_validation(curriculum_dir, "chunks"), "chunks.duplicate_index")
+    assert dup.location == "Widget Foundations > Widget Anatomy"
+    assert "index 1001 (chunks.json[10], chunks.json[11])" in dup.message
+
+    # the uploader stores the exercises of exercises.json from index 1000 on
+    write_json(path, chunks + [{**chunks[0], "chunk_index": 1000}])
+    (dup,) = found(run_validation(curriculum_dir, "chunks"), "chunks.duplicate_index")
+    assert "index 1000 (chunks.json[10], exercises.json[0] exercises[0])" in dup.message
+
+
+def test_lesson_mode_chunks_duplicate_index(lesson_curriculum_dir: Path):
+    path = lesson_curriculum_dir / "chunks.json"
+    chunks = read_json(path)
+    chunks[1]["chunk_index"] = chunks[0]["chunk_index"]
+    write_json(path, chunks)
+    for stage in ("chunks", "all", "upload"):
+        (dup,) = found(run_validation(lesson_curriculum_dir, stage), "chunks.duplicate_index")
+        assert dup.severity == "error" and dup.location == " > ".join(chunks[0]["topic_path"])
+
+
 def test_chunks_variant_uses_wider_range(curriculum_dir: Path):
     from conftest import make_text
     manifest_path = curriculum_dir / "manifest.json"
@@ -407,6 +512,21 @@ def test_exercises_empty_problem(curriculum_dir: Path):
     data[0]["exercises"][0]["problem_statement"] = ""
     write_json(path, data)
     assert "exercises.empty_problem" in errors(run_validation(curriculum_dir, "exercises"))
+
+
+def test_exercises_of_two_entries_for_one_lesson_share_an_index(curriculum_dir: Path):
+    """Each entry is numbered from 1000, so a lesson's second entry repeats the first one's indexes."""
+    path = curriculum_dir / "exercises.json"
+    data = read_json(path)
+    write_json(path, data + [data[0]])
+    for stage in ("exercises", "all", "upload", "enrich"):
+        (dup,) = found(run_validation(curriculum_dir, stage), "exercises.duplicate_index")
+        assert dup.severity == "error" and dup.location == "Widget Foundations > Intro to Widgets"
+        assert "index 1000 (exercises.json[0] exercises[0], exercises.json[5] exercises[0])" in dup.message
+
+    data[0]["exercises"] *= 2  # both in one entry: 1000 and 1001
+    write_json(path, data)
+    assert errors(run_validation(curriculum_dir, "exercises")) == []
 
 
 # ---------------------------------------------------------------------------

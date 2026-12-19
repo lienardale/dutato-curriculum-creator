@@ -38,6 +38,7 @@ Module API shared by every stage module: `check(input_dir, **opts)`, `check_item
 - `setup_db.py` — Apply the DuTaTo schema to a custom PostgreSQL database
 - `extractors/` — `pdf`, `web`, `code`, `office`, `tabular`, `notion`, `notion_api`, `video`; `extract_source()` auto-detects by extension / URL
 - `shared/contracts.py` — Enums, id regexes, thresholds, budgets, critique criteria, `Finding`, path helpers (`item_id_to_filename`)
+- `shared/lesson_pages.py` — How the uploader finds a page's topic (by title), and the check that a lesson has one page per `chunk_index`; used by `validate.py` and `upload.py`
 - `shared/clean_text.py` — Page furniture, running headers, watermarks, de-hyphenation, ligatures, hard-wrap rejoin (used by `qualify.py prepare`)
 - `shared/verbatim.py` — Extractive-fragment measures and the verbatim gates (`verbatim.fragment` / `jaccard5` / `density` / `ungrounded`) used by `synthesize.py` and `lessons.py`
 - `shared/chunk.py` — Token counting and low-level chunking (raw pipeline)
