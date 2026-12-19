@@ -220,3 +220,41 @@ def test_file_scoped_exclusion(tmp_path):
     checks = {c for c, _ in _findings(tmp_path)}
     assert "structure.orphan_section" in checks
     assert "structure.stale_exclusion" in checks
+
+
+# ---------------------------------------------------------------------------
+# validate.py reads "file.json::Title" refs the way chunk_bridge does
+# ---------------------------------------------------------------------------
+
+def _with_refs(tmp_path, refs, extra_sections=()):
+    _curriculum_with_orphan(tmp_path, [])
+    src = read_json(tmp_path / "extracted" / "src.json")
+    src["sections"].extend(extra_sections)
+    write_json(tmp_path / "extracted" / "src.json", src)
+    structure = read_json(tmp_path / "structure.json")
+    structure[0]["source_sections"] = refs
+    write_json(tmp_path / "structure.json", structure)
+    from validate import check_structure
+    return check_structure(tmp_path)
+
+
+def test_qualified_ref_without_json_suffix_is_valid(tmp_path):
+    findings = _with_refs(tmp_path, ["src::Used Section", "src.json::Orphan Section"])
+    checks = {f.check_id for f in findings}
+    assert "structure.stale_ref" not in checks
+    assert "structure.orphan_section" not in checks
+
+
+def test_title_containing_separator_is_a_title(tmp_path):
+    findings = _with_refs(
+        tmp_path,
+        ["Used Section", "Orphan Section", "std::vector"],
+        extra_sections=[{"title": "std::vector", "content": make_text(60), "depth": 0}],
+    )
+    assert "structure.stale_ref" not in {f.check_id for f in findings}
+
+
+def test_qualified_ref_to_wrong_file_section_is_stale(tmp_path):
+    findings = _with_refs(tmp_path, ["Used Section", "src.json::No Such Section"])
+    stale = [f for f in findings if f.check_id == "structure.stale_ref"]
+    assert stale and "extracted/src.json" in stale[0].message

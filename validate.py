@@ -203,6 +203,22 @@ def _extracted_titles(extracted_dir: Path) -> dict[str, list[str]]:
     return out
 
 
+def _split_file_ref(ref: str, files) -> tuple[str | None, str]:
+    """Split a ``"file.json::Title"`` reference the way chunk_bridge does.
+
+    The prefix counts only when it names an extracted file (``.json``
+    optional); otherwise the whole string is a title, so a title that
+    contains ``::`` (``std::vector``) is matched as written.
+    """
+    if "::" in ref:
+        prefix, title = ref.split("::", 1)
+        prefix = _norm(prefix)
+        for candidate in (prefix, prefix + ".json"):
+            if candidate in files:
+                return candidate, title
+    return None, ref
+
+
 def _has_unstripped_prefix(title: str) -> bool:
     t = _norm(title)
     return any(pat.sub("", t) != t for pat in PREFIX_PATTERNS)
@@ -472,9 +488,9 @@ def check_structure(input_dir: Path, lesson_mode: bool | None = None) -> list[Fi
                             "extracted section — it will produce zero content",
                         ))
                 for ref in source_sections:
-                    if "::" in ref:
+                    ref_file, ref_title = _split_file_ref(ref, by_file)
+                    if ref_file is not None:
                         # File-qualified ref: "file.json::Section Title"
-                        ref_file, ref_title = ref.split("::", 1)
                         file_keys = {_key(t) for t in by_file.get(ref_file, []) if t}
                         if _key(ref_title) in file_keys:
                             referenced_keys.add(_key(ref_title))
@@ -572,11 +588,9 @@ def check_structure(input_dir: Path, lesson_mode: bool | None = None) -> list[Fi
 
         def _exc_matches(exc: dict, fname: str, title: str) -> bool:
             # A pattern may be file-scoped: "file.json::pattern"
-            pattern = exc["match"]
-            if "::" in pattern:
-                exc_file, pattern = pattern.split("::", 1)
-                if exc_file != fname:
-                    return False
+            exc_file, pattern = _split_file_ref(exc["match"], by_file)
+            if exc_file is not None and exc_file != fname:
+                return False
             return fnmatch.fnmatch(title.lower(), pattern.lower())
 
         def _matches_any(fname: str, title: str) -> bool:
