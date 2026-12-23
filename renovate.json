@@ -97,6 +97,15 @@
       "allowedVersions": "<19",
       "automerge": false,
       "minimumReleaseAge": "7 days"
+    },
+    {
+      "description": "onnxruntime has no build for Python 3.15 yet, so uv sync fails there. CI picks its own Python and would not notice.",
+      "matchPackageNames": [
+        "python"
+      ],
+      "allowedVersions": "<3.15",
+      "automerge": false,
+      "minimumReleaseAge": "7 days"
     }
   ]
 }
