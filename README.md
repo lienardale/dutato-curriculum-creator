@@ -22,7 +22,7 @@ Every claim cites its source units; nothing is invented, nothing is padded to a 
 
 ### Prerequisites
 
-- Python 3.11+
+- Python 3.11 to 3.14 (`.python-version` makes uv use 3.14; `onnxruntime` has no 3.15 build yet)
 - [uv](https://docs.astral.sh/uv/) (Python package manager)
 - An AI coding agent (Claude Code or Codex)
 - Supabase credentials in `.env` (for upload): `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` for the default target, `STAGING_SUPABASE_URL` / `STAGING_SUPABASE_SERVICE_ROLE_KEY` for staging
