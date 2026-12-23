@@ -1,0 +1,102 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    ":semanticCommits",
+    ":dependencyDashboard",
+    ":enableVulnerabilityAlertsWithLabel(security)",
+    "group:monorepos",
+    "helpers:pinGitHubActionDigests"
+  ],
+  "description": [
+    "Every update waits 7 days, so a hijacked release can be withdrawn before it is proposed. Security updates skip the wait.",
+    "platformAutomerge is off so that Renovate itself waits for green checks; this works without branch protection."
+  ],
+  "timezone": "Europe/Paris",
+  "schedule": [
+    "before 6am on monday"
+  ],
+  "labels": [
+    "dependencies"
+  ],
+  "minimumReleaseAge": "7 days",
+  "internalChecksFilter": "strict",
+  "platformAutomerge": false,
+  "prConcurrentLimit": 5,
+  "osvVulnerabilityAlerts": true,
+  "vulnerabilityAlerts": {
+    "labels": [
+      "security",
+      "dependencies"
+    ],
+    "schedule": [
+      "at any time"
+    ],
+    "minimumReleaseAge": null
+  },
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": [
+      "before 6am on the first day of the month"
+    ]
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Images named in workflow env blocks.",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/.+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+\\w+: [^\\s:]+:(?<currentValue>[^\\s@]+)@(?<currentDigest>sha256:[a-f0-9]+)"
+      ]
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Patch and minor updates merge once CI is green.",
+      "matchUpdateTypes": [
+        "patch",
+        "minor",
+        "digest",
+        "pin",
+        "pinDigest"
+      ],
+      "automerge": true,
+      "minimumReleaseAge": "7 days"
+    },
+    {
+      "description": "Below 1.0 a minor can break things: a person decides.",
+      "matchCurrentVersion": "/^[~^]?0\\./",
+      "matchUpdateTypes": [
+        "minor"
+      ],
+      "automerge": false,
+      "minimumReleaseAge": "7 days"
+    },
+    {
+      "description": "CI does not run these for real (network, database, speech and text recognition), or cannot tell a worse extraction from a better one: a person decides.",
+      "matchPackageNames": [
+        "trafilatura",
+        "supabase",
+        "psycopg2-binary",
+        "notion-client",
+        "yt-dlp",
+        "youtube-transcript-api",
+        "easyocr",
+        "faster-whisper"
+      ],
+      "automerge": false,
+      "minimumReleaseAge": "7 days"
+    },
+    {
+      "description": "faster-whisper passes an option that PyAV 19 removed.",
+      "matchPackageNames": [
+        "av"
+      ],
+      "allowedVersions": "<19",
+      "automerge": false,
+      "minimumReleaseAge": "7 days"
+    }
+  ]
+}

@@ -11,7 +11,7 @@ import json
 import sys
 from pathlib import Path
 
-import fitz  # pymupdf
+import pymupdf
 
 
 def extract_pdf_images(
@@ -28,7 +28,7 @@ def extract_pdf_images(
     out = Path(images_dir)
     out.mkdir(parents=True, exist_ok=True)
 
-    doc = fitz.open(str(pdf_path))
+    doc = pymupdf.open(str(pdf_path))
     registry: list[dict] = []
     seen_xrefs: set[int] = set()
 
@@ -77,7 +77,7 @@ def extract_pdf_images(
 
 def extract_pdf(pdf_path: Path) -> dict:
     """Extract text and TOC from a PDF file."""
-    doc = fitz.open(str(pdf_path))
+    doc = pymupdf.open(str(pdf_path))
 
     # Extract TOC from bookmarks
     toc = []

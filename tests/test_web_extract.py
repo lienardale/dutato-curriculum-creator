@@ -193,3 +193,31 @@ def test_extract_web_crawl_appends_subpages(monkeypatch):
     assert detail["metadata"]["source_url"] == f"{URL}/sub-page"
     assert result["metadata"]["pages_crawled"] == 2
     assert result["metadata"]["crawl_limited_by"] == "exhausted"
+
+
+def test_repair_inline_formatting_leaves_neighbouring_code_spans_alone():
+    text = "how `global` and `nonlocal` affect `f`calls"
+    assert _repair_inline_formatting(text) == "how `global` and `nonlocal` affect `f` calls"
+
+
+def test_repair_inline_formatting_drops_footnotes_and_raised_text_tags():
+    text = "TLRU<sup>\\[9\\]</sup><sup>[10]</sup> needs 2<sup>M</sup>-2 bits, tag `<sup>x</sup>`.\n```\n<sub>a</sub>\n```"
+    assert _repair_inline_formatting(text) == "TLRU needs 2M-2 bits, tag `<sup>x</sup>`.\n```\n<sub>a</sub>\n```"
+
+
+def test_extract_html_keeps_code_indentation():
+    result = extract_html(PAGE, URL)
+    assert "def f():\n    return 1" in result["sections"][2]["content"]
+
+
+def test_extract_html_keeps_exponents_readable():
+    page = PAGE.replace(
+        "Plain third bullet.", "About 10<sup>6</sup> rows.",
+    ).replace(
+        "It can become a dumping ground.",
+        "A nanosecond is 10<sup class='x'>-9</sup> s, area is x<sup>2</sup>, the 1<sup>st</sup> and 2<sup>e</sup>, "
+        "as shown<sup>3</sup> for H<sub>2</sub>O.",
+    )
+    sections = extract_html(page, URL)["sections"]
+    assert "- About 10^6 rows." in sections[1]["content"]
+    assert "10^-9 s, area is x^2, the 1st and 2e, as shown3 for H2O." in sections[2]["content"]

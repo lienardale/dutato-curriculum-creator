@@ -246,8 +246,8 @@ def extract_pdf(source: str, *, images_dir: str | None = None, ocr: bool = True)
         try:
             from ocr import is_ocr_available, is_scanned_page, ocr_pdf_page
             if is_ocr_available():
-                import fitz
-                doc = fitz.open(str(file_path))
+                import pymupdf
+                doc = pymupdf.open(str(file_path))
                 total_pages = len(doc)
 
                 for page_num in range(total_pages):

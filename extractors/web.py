@@ -372,6 +372,19 @@ def _flatten_list_items(html: str) -> str:
     return _LI_ITEM_RE.sub(flatten, html)
 
 
+# A number, a closing bracket or a one-letter variable, then a raised number or letter.
+_EXPONENT_RE = re.compile(
+    r"(?:(?<=[\d)])|(?<=\b[A-Za-z]))<sup\b[^>]*>\s*([-+\u2212]?(?:\d+|[A-Za-z]))\s*</sup>", re.I)
+
+
+def _write_exponents(html: str) -> str:
+    """Write ``2<sup>10</sup>`` as ``2^10``: without its tags it would read 210.
+
+    The French ordinal ``2<sup>e</sup>`` is left alone.
+    """
+    return _EXPONENT_RE.sub(lambda m: m[0] if m[1] == "e" else f"^{m[1]}", html)
+
+
 def _extract_markdown(html: str) -> str | None:
     """Main-content extraction as markdown-formatted text.
 
@@ -382,7 +395,7 @@ def _extract_markdown(html: str) -> str | None:
     import trafilatura
 
     text = trafilatura.extract(
-        _flatten_list_items(html),
+        _flatten_list_items(_write_exponents(html)),
         include_formatting=True,
         include_tables=True,
         include_links=False,
@@ -394,10 +407,16 @@ def _extract_markdown(html: str) -> str | None:
 
 _FENCED_BLOCK_RE = re.compile(r"^```.*?^```[ \t]*$", re.S | re.M)
 _INLINE_REPAIRS = (
+    # footnote references such as <sup>\[9\]</sup> -> drop
+    (re.compile(r"(?<!`)<sup>\\?\[[^<`\n]*\]</sup>"), ""),
+    # other raised, lowered or underlined text -> keep the text only
+    (re.compile(r"(?<!`)<(sup|sub|u)>([^<`\n]*)</\1>"), r"\2"),
     # bold span pushed to a new line right after prose -> rejoin
     (re.compile(r"(?<=\S)[ \t]*\n(\*\*[^*\n]+\*\*)"), r" \1"),
     # closing bold/code delimiter glued to the next word -> add the space back
-    (re.compile(r"(\*\*[^*\n]+\*\*|`[^`\n]+`)(?=\w)"), r"\1 "),
+    # (every span is matched, so the text between two spans is never taken for one)
+    (re.compile(r"(\*\*[^*\n]+\*\*|`[^`\n]+`)(\w?)"),
+     lambda m: f"{m[1]} {m[2]}" if m[2] else m[1]),
     # inline code pushed to its own line after prose -> rejoin
     (re.compile(r"(?<=\S)[ \t]*\n(`[^`\n]+`)"), r" \1"),
     # paragraph break right after inline code when the sentence continues
