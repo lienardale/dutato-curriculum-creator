@@ -394,10 +394,16 @@ def _extract_markdown(html: str) -> str | None:
 
 _FENCED_BLOCK_RE = re.compile(r"^```.*?^```[ \t]*$", re.S | re.M)
 _INLINE_REPAIRS = (
+    # footnote references such as <sup>\[9\]</sup> -> drop
+    (re.compile(r"(?<!`)<sup>\\?\[[^<`\n]*\]</sup>"), ""),
+    # other raised, lowered or underlined text -> keep the text only
+    (re.compile(r"(?<!`)<(sup|sub|u)>([^<`\n]*)</\1>"), r"\2"),
     # bold span pushed to a new line right after prose -> rejoin
     (re.compile(r"(?<=\S)[ \t]*\n(\*\*[^*\n]+\*\*)"), r" \1"),
     # closing bold/code delimiter glued to the next word -> add the space back
-    (re.compile(r"(\*\*[^*\n]+\*\*|`[^`\n]+`)(?=\w)"), r"\1 "),
+    # (every span is matched, so the text between two spans is never taken for one)
+    (re.compile(r"(\*\*[^*\n]+\*\*|`[^`\n]+`)(\w?)"),
+     lambda m: f"{m[1]} {m[2]}" if m[2] else m[1]),
     # inline code pushed to its own line after prose -> rejoin
     (re.compile(r"(?<=\S)[ \t]*\n(`[^`\n]+`)"), r" \1"),
     # paragraph break right after inline code when the sentence continues

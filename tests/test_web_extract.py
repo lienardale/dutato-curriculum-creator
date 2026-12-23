@@ -193,3 +193,18 @@ def test_extract_web_crawl_appends_subpages(monkeypatch):
     assert detail["metadata"]["source_url"] == f"{URL}/sub-page"
     assert result["metadata"]["pages_crawled"] == 2
     assert result["metadata"]["crawl_limited_by"] == "exhausted"
+
+
+def test_repair_inline_formatting_leaves_neighbouring_code_spans_alone():
+    text = "how `global` and `nonlocal` affect `f`calls"
+    assert _repair_inline_formatting(text) == "how `global` and `nonlocal` affect `f` calls"
+
+
+def test_repair_inline_formatting_drops_footnotes_and_raised_text_tags():
+    text = "TLRU<sup>\\[9\\]</sup><sup>[10]</sup> needs 2<sup>M</sup>-2 bits, tag `<sup>x</sup>`.\n```\n<sub>a</sub>\n```"
+    assert _repair_inline_formatting(text) == "TLRU needs 2M-2 bits, tag `<sup>x</sup>`.\n```\n<sub>a</sub>\n```"
+
+
+def test_extract_html_keeps_code_indentation():
+    result = extract_html(PAGE, URL)
+    assert "def f():\n    return 1" in result["sections"][2]["content"]

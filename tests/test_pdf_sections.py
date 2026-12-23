@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-import fitz
+import pymupdf
 import pytest
 
 import _compat  # noqa: F401
@@ -19,7 +19,7 @@ from extractors.pdf import _find_heading, _normalize_heading, extract_pdf
 
 def build_pdf(path: Path, pages: list[list[tuple[str, int]]], toc: list[list]) -> Path:
     """Write a PDF whose pages hold the given (text, fontsize) blocks, top to bottom."""
-    doc = fitz.open()
+    doc = pymupdf.open()
     for blocks in pages:
         page = doc.new_page()
         y = 72
@@ -199,7 +199,7 @@ def test_next_section_on_later_page_without_heading_match_does_not_pull_that_pag
 
 def test_images_follow_the_effective_page_range(tmp_path):
     pdf_path = tmp_path / "img.pdf"
-    doc = fitz.open()
+    doc = pymupdf.open()
     p1 = doc.new_page()
     p1.insert_text((72, 72), "Chapter One", fontsize=16)
     p1.insert_text((72, 110), "Chapter intro.", fontsize=11)
@@ -208,8 +208,8 @@ def test_images_follow_the_effective_page_range(tmp_path):
     p2 = doc.new_page()
     p2.insert_text((72, 72), "A body continues.", fontsize=11)
     # Incompressible noise so the image survives extract_pdf_images' size filter.
-    pix = fitz.Pixmap(fitz.csRGB, 160, 160, os.urandom(160 * 160 * 3), False)
-    p2.insert_image(fitz.Rect(72, 120, 232, 280), pixmap=pix)
+    pix = pymupdf.Pixmap(pymupdf.csRGB, 160, 160, os.urandom(160 * 160 * 3), False)
+    p2.insert_image(pymupdf.Rect(72, 120, 232, 280), pixmap=pix)
     p3 = doc.new_page()
     p3.insert_text((72, 72), "Chapter Two", fontsize=16)
     p3.insert_text((72, 110), "Two body.", fontsize=11)

@@ -1,0 +1,54 @@
+name: Security
+
+# Known vulnerabilities, leaked secrets and unsafe configuration. The advisory
+# feeds change without any commit here, hence the weekly run on main.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '37 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    env:
+      # renovate: datasource=docker depName=aquasec/trivy
+      TRIVY_IMAGE: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Findings without a released fix are ignored: nobody can act on them.
+      - name: Trivy
+        run: |
+          docker run --rm -v "$PWD:/src:ro" "$TRIVY_IMAGE" fs \
+            --scanners vuln,secret,misconfig --include-dev-deps \
+            --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 /src
+
+  report:
+    runs-on: ubuntu-latest
+    needs: scan
+    if: ${{ !cancelled() && needs.scan.result != 'success' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: 'Security scan: main is red'
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          body="The security scan found a problem on main: $RUN_URL"
+          number=$(gh issue list --state open --limit 200 --json number,title --jq "[.[] | select(.title == env.TITLE)][0].number // empty")
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "$body"
+          else
+            gh issue create --title "$TITLE" --body "$body"
+          fi

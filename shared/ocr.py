@@ -101,7 +101,7 @@ def ocr_pdf_page(doc, page_num: int) -> str:
     """Extract text from a scanned/image-based PDF page using OCR.
 
     Args:
-        doc: An open PyMuPDF (fitz) document.
+        doc: An open PyMuPDF document.
         page_num: 0-indexed page number.
 
     Returns:
