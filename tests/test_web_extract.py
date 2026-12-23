@@ -208,3 +208,16 @@ def test_repair_inline_formatting_drops_footnotes_and_raised_text_tags():
 def test_extract_html_keeps_code_indentation():
     result = extract_html(PAGE, URL)
     assert "def f():\n    return 1" in result["sections"][2]["content"]
+
+
+def test_extract_html_keeps_exponents_readable():
+    page = PAGE.replace(
+        "Plain third bullet.", "About 10<sup>6</sup> rows.",
+    ).replace(
+        "It can become a dumping ground.",
+        "A nanosecond is 10<sup class='x'>-9</sup> s, area is x<sup>2</sup>, the 1<sup>st</sup> and 2<sup>e</sup>, "
+        "as shown<sup>3</sup> for H<sub>2</sub>O.",
+    )
+    sections = extract_html(page, URL)["sections"]
+    assert "- About 10^6 rows." in sections[1]["content"]
+    assert "10^-9 s, area is x^2, the 1st and 2e, as shown3 for H2O." in sections[2]["content"]

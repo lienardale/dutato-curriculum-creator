@@ -372,6 +372,19 @@ def _flatten_list_items(html: str) -> str:
     return _LI_ITEM_RE.sub(flatten, html)
 
 
+# A number, a closing bracket or a one-letter variable, then a raised number or letter.
+_EXPONENT_RE = re.compile(
+    r"(?:(?<=[\d)])|(?<=\b[A-Za-z]))<sup\b[^>]*>\s*([-+\u2212]?(?:\d+|[A-Za-z]))\s*</sup>", re.I)
+
+
+def _write_exponents(html: str) -> str:
+    """Write ``2<sup>10</sup>`` as ``2^10``: without its tags it would read 210.
+
+    The French ordinal ``2<sup>e</sup>`` is left alone.
+    """
+    return _EXPONENT_RE.sub(lambda m: m[0] if m[1] == "e" else f"^{m[1]}", html)
+
+
 def _extract_markdown(html: str) -> str | None:
     """Main-content extraction as markdown-formatted text.
 
@@ -382,7 +395,7 @@ def _extract_markdown(html: str) -> str | None:
     import trafilatura
 
     text = trafilatura.extract(
-        _flatten_list_items(html),
+        _flatten_list_items(_write_exponents(html)),
         include_formatting=True,
         include_tables=True,
         include_links=False,
