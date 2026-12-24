@@ -203,6 +203,22 @@ def _extracted_titles(extracted_dir: Path) -> dict[str, list[str]]:
     return out
 
 
+def _split_file_ref(ref: str, files) -> tuple[str | None, str]:
+    """Split a ``"file.json::Title"`` reference the way chunk_bridge does.
+
+    The prefix counts only when it names an extracted file (``.json``
+    optional); otherwise the whole string is a title, so a title that
+    contains ``::`` (``std::vector``) is matched as written.
+    """
+    if "::" in ref:
+        prefix, title = ref.split("::", 1)
+        prefix = _norm(prefix)
+        for candidate in (prefix, prefix + ".json"):
+            if candidate in files:
+                return candidate, title
+    return None, ref
+
+
 def _has_unstripped_prefix(title: str) -> bool:
     t = _norm(title)
     return any(pat.sub("", t) != t for pat in PREFIX_PATTERNS)
@@ -472,7 +488,20 @@ def check_structure(input_dir: Path, lesson_mode: bool | None = None) -> list[Fi
                             "extracted section — it will produce zero content",
                         ))
                 for ref in source_sections:
-                    if _key(ref) in extracted_keys:
+                    ref_file, ref_title = _split_file_ref(ref, by_file)
+                    if ref_file is not None:
+                        # File-qualified ref: "file.json::Section Title"
+                        file_keys = {_key(t) for t in by_file.get(ref_file, []) if t}
+                        if _key(ref_title) in file_keys:
+                            referenced_keys.add(_key(ref_title))
+                        else:
+                            findings.append(Finding(
+                                "structure.stale_ref", "error", loc,
+                                f"source_sections entry {ref!r} matches no section "
+                                f"title in extracted/{ref_file} — the chunker will "
+                                f"pull nothing for it",
+                            ))
+                    elif _key(ref) in extracted_keys:
                         referenced_keys.add(_key(ref))
                     else:
                         findings.append(Finding(
@@ -542,14 +571,66 @@ def check_structure(input_dir: Path, lesson_mode: bool | None = None) -> list[Fi
 
     # Coverage: extracted sections referenced by no topic (title fallback counts)
     if has_extracted:
+        # Deliberate exclusions acknowledged in the manifest:
+        #   "excluded_sections": [{"match": "<fnmatch pattern>", "reason": "..."}]
+        # Acknowledged orphans are skipped so real coverage misses stand out.
+        import fnmatch
+        exclusions: list[dict] = []
+        try:
+            manifest = _load_json(input_dir / "manifest.json")
+            for entry in manifest.get("excluded_sections", []):
+                if isinstance(entry, str):
+                    entry = {"match": entry}
+                if entry.get("match"):
+                    exclusions.append({**entry, "_hits": 0})
+        except (OSError, json.JSONDecodeError):
+            pass
+
+        def _exc_matches(exc: dict, fname: str, title: str) -> bool:
+            # A pattern may be file-scoped: "file.json::pattern"
+            exc_file, pattern = _split_file_ref(exc["match"], by_file)
+            if exc_file is not None and exc_file != fname:
+                return False
+            return fnmatch.fnmatch(title.lower(), pattern.lower())
+
+        def _matches_any(fname: str, title: str) -> bool:
+            return any(_exc_matches(e, fname, title) for e in exclusions)
+
+        def _acknowledge(fname: str, title: str) -> bool:
+            hit = False
+            for exc in exclusions:
+                if _exc_matches(exc, fname, title):
+                    exc["_hits"] += 1
+                    hit = True
+            return hit
+
         covered = referenced_keys | leaf_title_keys
         for fname, titles in by_file.items():
-            orphans = [t for t in titles if t and _key(t) not in covered]
-            for t in orphans:
+            for t in titles:
+                if not t:
+                    continue
+                if _key(t) in covered:
+                    if exclusions and _matches_any(fname, t):
+                        findings.append(Finding(
+                            "structure.excluded_but_referenced", "warning",
+                            f"extracted/{fname}",
+                            f"Section {t!r} matches an excluded_sections pattern "
+                            f"but is referenced by a topic — remove one or the other",
+                        ))
+                    continue
+                if _acknowledge(fname, t):
+                    continue
                 findings.append(Finding(
                     "structure.orphan_section", "warning", f"extracted/{fname}",
                     f"Section {t!r} is referenced by no topic — its content "
                     f"will be silently dropped at chunking",
+                ))
+        for exc in exclusions:
+            if exc["_hits"] == 0:
+                findings.append(Finding(
+                    "structure.stale_exclusion", "warning", "manifest.json",
+                    f"excluded_sections pattern {exc['match']!r} matches no "
+                    f"orphan section — remove it or fix the pattern",
                 ))
 
     # Prerequisite graph checks

@@ -107,14 +107,23 @@ def _extract_links_from_html(
 # Fetching
 # ---------------------------------------------------------------------------
 
+# Browser-like user agent for the urllib fallback: some hosts (github.com)
+# reject trafilatura's default user agent and generic bot strings.
+_FETCH_USER_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+)
+
+
 def _fetch_page(url: str) -> str | None:
     """Fetch *url* with a decoding-safe fallback.
 
     trafilatura.fetch_url advertises zstd/brotli when those packages are
     importable but can return the still-compressed body undecoded (seen with
     zstd on c4model.com — response starts with the zstd magic 0x28B52FFD).
-    When the result doesn't look like markup, refetch via urllib restricted
-    to gzip/identity encoding.
+    When the result doesn't look like markup, or trafilatura's fetcher fails
+    outright (UA-blocked hosts such as github.com), refetch via urllib with a
+    browser user agent, restricted to gzip/identity encoding.
     """
     import re
     import trafilatura
@@ -130,7 +139,7 @@ def _fetch_page(url: str) -> str | None:
     import urllib.request
 
     req = urllib.request.Request(url, headers={
-        "User-Agent": "Mozilla/5.0 (compatible; curriculum-creator/1.0)",
+        "User-Agent": _FETCH_USER_AGENT,
         "Accept-Encoding": "gzip",
     })
     try:
