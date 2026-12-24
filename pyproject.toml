@@ -4,22 +4,24 @@ version = "0.1.0"
 description = "Create structured curricula from diverse source materials, designed for AI agent operation"
 requires-python = ">=3.11"
 dependencies = [
-    "pymupdf>=1.25.0",
+    "pymupdf>=2.2",
     "tiktoken>=0.9.0",
     "supabase>=2.15.0",
     "rich>=13.9.0",
     "python-docx>=1.1.0",
     "python-pptx>=1.0.0",
     "python-dotenv>=1.1.0",
-    "trafilatura>=2.0.0",
+    "trafilatura>=2.4.0",
     "notion-client>=2.0.0",
-    "yt-dlp>=2024.10.0",
+    "yt-dlp>=2026.7.4",
     "youtube-transcript-api>=0.6.2",
+    "psycopg2-binary>=2.9.10",
 ]
 
 [project.optional-dependencies]
 ocr = ["easyocr>=1.7.0"]
-video-heavy = ["faster-whisper>=1.0.0"]
+# faster-whisper passes an option that PyAV 19 removed
+video-heavy = ["faster-whisper>=1.0.0", "av<19"]
 
 [dependency-groups]
 dev = ["pytest>=8.0"]
