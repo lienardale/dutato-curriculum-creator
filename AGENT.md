@@ -752,9 +752,15 @@ python upload.py upload output/<name>/ --target custom --db-url <url> --db-key <
 - `--owner user` needs exactly one of `--user-id` / `--user-email` (the email is resolved on
   the target); `--owner org` needs `--org-id`. **Ask the user** for owner details — never guess.
 - `--update` skips existing topics (matched by title, depth, parent); `--replace-chunks`
-  refreshes chunk content and practice rows of existing topics.
-- `enrich` clears and re-inserts objectives, prerequisites and practice content of an
-  already-uploaded curriculum without touching domains, topics or regular chunks.
+  also replaces the pages of existing topics. It deletes learners' answers to the reading questions
+  on those pages, so use it only when the pages changed or to finish a first upload.
+- `--update` and `enrich` keep every practice row (question, card, exercise) whose content is
+  unchanged, with its id, because learners' answers and adopted cards point at it. Changed or
+  dropped rows are deleted. `--update` also moves existing topics to their new `sort_order`.
+- `plan … --update` compares with the target and prints what is new, kept and removed. Read the
+  `removed` column before running the update: learner answers to removed questions are lost.
+- `enrich` refreshes objectives, prerequisites and practice content of an already-uploaded
+  curriculum without touching domains, topics or regular chunks.
 - `upload.py` runs the validator first and blocks on errors; `--skip-validation` only when the
   user explicitly asks. Lesson-mode mapping (reading_questions, topic_questions, topic_cards,
   topic_exercises) is in `docs/artifacts.md`, "Upload mapping"; missing tables on the target
