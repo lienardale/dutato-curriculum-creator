@@ -851,21 +851,134 @@ def test_check_invalid_practice_json_is_a_finding_not_a_traceback(lesson_dir: Pa
 # ---------------------------------------------------------------------------
 
 
-def test_update_mode_clears_and_reinserts_practice_rows(lesson_dir: Path):
+def practice_ids(client: FakeClient) -> dict[str, set[str]]:
+    return {table: {r["id"] for r in client.rows(table)} for table in upload.PRACTICE_TABLES}
+
+
+def test_update_mode_keeps_the_ids_of_unchanged_practice_rows(lesson_dir: Path):
+    # reading_responses, user_topic_card_dismissals and review_cards.source_card_id point at
+    # these ids: deleting a row to write the same row again loses what the learner did with it.
     client = FakeClient()
     run_upload(lesson_dir, client)
-    first_question_ids = {r["id"] for r in client.rows("topic_questions")}
-    old_chunk_ids = client.chunk_ids()
+    before = {table: client.rows(table) for table in upload.PRACTICE_TABLES}
+    before = json.loads(json.dumps(before))
+    client.calls.clear()
 
     result = run_upload(lesson_dir, client, update_mode=True)
     assert (result["topics_inserted"], result["topics_skipped"]) == (0, 4)
     assert (result["chunks_inserted"], result["chunks_skipped"], result["chunks_replaced"]) == (0, 4, 0)
     assert result["update_mode"] == "update"
-    assert len(client.rows("topic_questions")) == 2
-    assert {r["id"] for r in client.rows("topic_questions")}.isdisjoint(first_question_ids)
-    assert len(client.rows("topic_cards")) == 2 and len(client.rows("topic_exercises")) == 1
-    (rq,) = client.rows("reading_questions")
-    assert rq["chunk_id"] == old_chunk_ids[(client.topic_id(ADR), 1)]  # relinked to the kept chunk
+    assert {table: client.rows(table) for table in upload.PRACTICE_TABLES} == before
+    assert {op for table, op in client.calls if table in upload.PRACTICE_TABLES} == {"select"}
+    # the result file still counts every row in place, as after a first upload
+    assert (result["reading_questions"], result["topic_questions"], result["topic_cards"], result["topic_exercises"]) == (1, 2, 2, 1)
+
+
+def test_update_mode_replaces_only_the_practice_rows_that_changed(lesson_dir: Path):
+    client = FakeClient()
+    run_upload(lesson_dir, client)
+    before = practice_ids(client)
+    path = lesson_dir / "questions" / "g_adr.json"
+    questions = read_json(path)
+    questions["quiz"][1]["prompt"] = "Is deleting superseded ADRs ever right?"
+    write_json(path, questions)
+    path = lesson_dir / "cards" / "g_adr.json"
+    cards = read_json(path)
+    cards["cards"].pop()
+    write_json(path, cards)
+
+    run_upload(lesson_dir, client, update_mode=True)
+    after = practice_ids(client)
+    assert after["reading_questions"] == before["reading_questions"]
+    assert after["topic_exercises"] == before["topic_exercises"]
+    assert len(after["topic_questions"]) == 2 and len(after["topic_questions"] & before["topic_questions"]) == 1
+    assert "Is deleting superseded ADRs ever right?" in {r["question_text"] for r in client.rows("topic_questions")}
+    assert len(after["topic_cards"]) == 1 and after["topic_cards"] < before["topic_cards"]
+
+
+def test_reordered_practice_rows_keep_their_ids_and_get_their_new_place(lesson_dir: Path):
+    client = FakeClient()
+    run_upload(lesson_dir, client)
+    before = {r["front"]: r["id"] for r in client.rows("topic_cards")}
+    path = lesson_dir / "cards" / "g_adr.json"
+    cards = read_json(path)
+    cards["cards"].reverse()
+    write_json(path, cards)
+
+    run_upload(lesson_dir, client, update_mode=True)
+    assert {r["front"]: r["id"] for r in client.rows("topic_cards")} == before
+    ordered = sorted(client.rows("topic_cards"), key=lambda r: r["sort_order"])
+    assert [r["front"] for r in ordered] == [c["front"] for c in cards["cards"]]
+
+
+def test_diff_practice_rows_pairs_each_existing_row_once():
+    row = {"topic_id": "t", "front": "same", "chunk_id": None}
+    existing = [{**row, "id": "a", "sort_order": 0}, {**row, "id": "b", "sort_order": 1}, {**row, "id": "c", "sort_order": 2}]
+    diff = upload.diff_practice_rows(existing, [{**row, "id": "n1", "sort_order": 0}, {**row, "id": "n2", "sort_order": 1}])
+    assert (diff.insert, diff.kept, diff.relink, diff.delete) == ([], 2, [], ["c"])
+    other_topic = upload.diff_practice_rows(existing[:1], [{**row, "topic_id": "t2", "id": "n1", "sort_order": 0}])
+    assert [r["id"] for r in other_topic.insert] == ["n1"] and other_topic.delete == ["a"]
+
+
+def test_update_mode_moves_existing_topics_to_their_new_position(lesson_dir: Path):
+    client = FakeClient()
+    run_upload(lesson_dir, client)
+    area_id = client.topic_id("Architecture Leadership")
+    path = lesson_dir / "structure.json"
+    areas = read_json(path)
+    areas[0]["sort_order"] = 1
+    write_json(path, [{"title": "Foundations", "depth": 0, "sort_order": 0, "suggested_level": 2, "children": []}, *areas])
+    foreign = {"id": "foreign", "title": "Another curriculum", "depth": 0, "sort_order": 7,
+               "parent_topic_id": None, "domain_id": client.rows("domains")[0]["id"]}
+    client.tables["topics"].append(foreign)
+
+    run_upload(lesson_dir, client, update_mode=True)
+    positions = {r["title"]: r["sort_order"] for r in client.rows("topics") if r["depth"] == 0}
+    assert positions == {"Foundations": 0, "Architecture Leadership": 1, "Another curriculum": 7}
+    assert client.topic_id("Architecture Leadership") == area_id
+
+
+@pytest.mark.parametrize("replace_chunks", [False, True])
+def test_update_plan_counts_what_the_run_then_does(lesson_dir: Path, capsys, replace_chunks: bool):
+    client = FakeClient()
+    run_upload(lesson_dir, client)
+    path = lesson_dir / "structure.json"
+    areas = read_json(path)
+    areas[0]["sort_order"] = 3
+    write_json(path, areas)
+    path = lesson_dir / "questions" / "g_adr.json"
+    questions = read_json(path)
+    questions["quiz"][0]["prompt"] = "Where do trade-offs go?"
+    write_json(path, questions)
+    path = lesson_dir / "chunks.json"
+    write_json(path, [*read_json(path), page(WAD, 1, "## More\n\nA new page.")])
+    writes = client.writes
+    capsys.readouterr()
+    run_upload(lesson_dir, client, update_mode=True, replace_chunks=replace_chunks, dry_run=True)
+    assert client.writes == writes
+    out = capsys.readouterr().out
+    assert "position 0 → 3: Architecture Leadership" in out
+    planned = {line.split()[0]: tuple(int(n) for n in line.split()[1:]) for line in out.splitlines()
+               if len(line.split()) == 4 and line.split()[0] in ("topics", "content_chunks", *upload.PRACTICE_TABLES)}
+
+    before = {table: {r["id"] for r in client.rows(table)} for table in planned}
+    if replace_chunks:  # ON DELETE CASCADE, which the fake does not model
+        client.tables["reading_questions"].clear()
+    run_upload(lesson_dir, client, update_mode=True, replace_chunks=replace_chunks)
+    after = {table: {r["id"] for r in client.rows(table)} for table in planned}
+    assert planned == {t: (len(after[t] - before[t]), len(after[t] & before[t]), len(before[t] - after[t])) for t in planned}
+    assert set(planned) == {"topics", "content_chunks", *upload.PRACTICE_TABLES}
+    assert planned["topic_questions"] == (1, 1, 1)
+    assert planned["content_chunks"] == ((5, 0, 4) if replace_chunks else (1, 4, 0))
+
+
+def test_update_plan_for_a_domain_that_does_not_exist_is_all_new(lesson_dir: Path):
+    client = FakeClient()
+    inputs = upload._gate_or_raise(lesson_dir)
+    plan = upload.plan_update(client, "adr-cur", inputs.topics, inputs.chunks, upload.load_practice_content(lesson_dir),
+                              dict.fromkeys(upload.PRACTICE_TABLES, True), False)
+    assert plan.rows["topics"] == (4, 0, 0) and plan.rows["topic_cards"] == (2, 0, 0) and plan.moved == []
+    assert client.writes == 0
 
 
 def test_replace_chunks_relinks_practice_rows_to_new_chunks(lesson_dir: Path):
@@ -887,16 +1000,17 @@ def test_update_mode_with_missing_exercise_table_resets_exercise_chunks(lesson_d
     assert len([r for r in client.rows("content_chunks") if r["chunk_index"] >= upload.EXERCISE_CHUNK_OFFSET]) == 1
 
 
-def test_enrich_clears_and_reinserts_practice_content(lesson_dir: Path):
+def test_enrich_removes_stale_practice_rows_and_keeps_unchanged_ones(lesson_dir: Path):
     client = FakeClient()
     uploaded = run_upload(lesson_dir, client)
     stale = {"id": "stale", "topic_id": client.topic_id(ADR), "question_type": "check", "sort_order": 0}
+    before = practice_ids(client)
     client.tables["reading_questions"].append(stale)
 
     result = upload.enrich_curriculum(lesson_dir, client, TARGET, skip_validation=True)
     assert result["domain_id"] == uploaded["domain_id"] and result["update_mode"] == "enrich"
     assert (result["reading_questions"], result["topic_questions"], result["topic_cards"], result["topic_exercises"]) == (1, 2, 2, 1)
-    assert "stale" not in {r["id"] for r in client.rows("reading_questions")}
+    assert practice_ids(client) == before  # "stale" is gone, the others were not rewritten
     assert len(client.rows("topic_learning_objectives")) == 3 and len(client.rows("topic_prerequisites")) == 1
     assert len(client.rows("topic_questions")) == 2
     (rq,) = client.rows("reading_questions")
@@ -1366,13 +1480,14 @@ def test_plain_upload_into_an_existing_domain_without_these_topics_still_works(l
 def test_interrupted_update_says_to_run_the_same_command_again(lesson_dir: Path, tmp_path: Path):
     client = FakeClient()
     run_upload(lesson_dir, client)
+    client.tables["topic_questions"].clear()  # rows for the next run to write
     client.fail("topic_questions", "insert", blip(), times=5)
     with pytest.raises(upload.TransientUploadError) as ei:
         run_upload(lesson_dir, client, update_mode=True)
     message = flat(str(ei.value))
     assert "The update is incomplete. Run the same command again to finish it." in message
     assert "--replace-chunks" not in message
-    assert client.rows("topic_questions") == []  # cleared, not yet written back
+    assert client.rows("topic_questions") == []  # not written yet
 
     run_upload(lesson_dir, client, update_mode=True)
     assert snapshot(client) == clean_snapshot(tmp_path)
@@ -1613,6 +1728,7 @@ def test_interrupted_update_removes_the_earlier_upload_result(lesson_dir: Path, 
     result_file = lesson_dir / "upload_result.json"
     assert result_file.exists()
 
+    client.tables["topic_questions"].clear()  # rows for the next run to write
     client.fail("topic_questions", "insert", blip(), times=5)
     with pytest.raises(upload.TransientUploadError) as ei:
         run_upload(lesson_dir, client, update_mode=True)
@@ -1636,6 +1752,7 @@ def test_interrupted_enrich_keeps_the_upload_result_it_reads_the_domain_from(les
     assert client.rows("domains")[0]["slug"] == "adr"
     moved = lesson_dir.rename(lesson_dir.with_name("adr-v2"))
 
+    client.tables["topic_cards"].clear()  # rows for the next run to write
     client.fail("topic_cards", "insert", blip(), times=5)
     with pytest.raises(upload.TransientUploadError) as ei:
         upload.enrich_curriculum(moved, client, TARGET, skip_validation=True)
@@ -1676,6 +1793,7 @@ def test_interrupted_upload_keeps_a_result_recorded_for_another_target(lesson_di
     recorded = {**read_json(lesson_dir / "upload_result.json"), "target": "default"}
     write_json(lesson_dir / "upload_result.json", recorded)  # ... then prod: the file is prod's record
 
+    client.tables["topic_questions"].clear()  # rows for the next run to write
     client.fail("topic_questions", "insert", blip(), times=5)
     with pytest.raises(upload.TransientUploadError) as ei:
         run_upload(lesson_dir, client, update_mode=True)  # a staging run stops
@@ -1686,6 +1804,7 @@ def test_interrupted_upload_keeps_a_result_recorded_for_another_target(lesson_di
 def test_upload_stopped_by_ctrl_c_after_writing_began_removes_the_earlier_upload_result(lesson_dir: Path):
     client = FakeClient()
     run_upload(lesson_dir, client)
+    client.tables["topic_cards"].clear()  # rows for the next run to write
     client.fail("topic_cards", "insert", KeyboardInterrupt())
     with pytest.raises(KeyboardInterrupt):
         run_upload(lesson_dir, client, update_mode=True)
@@ -1742,6 +1861,7 @@ def test_run_that_stops_before_writing_keeps_the_earlier_upload_result(lesson_di
 def test_any_other_failure_after_writing_began_also_removes_the_earlier_upload_result(lesson_dir: Path, capsys):
     client = FakeClient()
     run_upload(lesson_dir, client)
+    client.tables["topic_questions"].clear()  # rows for the next run to write
     client.fail("topic_questions", "insert", api_error("23503", "violates foreign key constraint"))
     with pytest.raises(APIError):  # not transient: raised as it is
         run_upload(lesson_dir, client, update_mode=True)

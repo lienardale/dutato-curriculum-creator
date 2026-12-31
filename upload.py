@@ -69,6 +69,14 @@ keeps the file: it reads the domain id from it). A plain upload onto a domain
 that already holds topics of this curriculum is refused (``plan`` reports it
 too), since it would insert them a second time.
 
+Updates and learner data: ``--update`` and ``enrich`` compare each existing lesson's
+practice rows with the new ones. A row whose content is unchanged keeps its id, so the
+reading answers, card dismissals and adopted review cards that point at it survive;
+only changed or dropped rows are deleted. ``--replace-chunks`` still deletes the pages
+of existing topics, and the database deletes their reading questions and the answers
+to them along with the pages. ``--dry-run`` with ``--update`` reads the target and
+prints what is new, kept and removed.
+
 Repeated pages: the database takes one row per lesson and ``chunk_index``, so two
 pages of a lesson at one index stop every run, ``--update`` included, before its
 first write (``chunks.duplicate_index`` / ``exercises.duplicate_index``).
@@ -84,7 +92,7 @@ import ssl
 import sys
 import time
 import uuid
-from collections import deque
+from collections import defaultdict, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -1043,6 +1051,42 @@ def backfill_levels(
     return updated
 
 
+def topic_position_changes(
+    client: Any,
+    domain_id: str,
+    topics: list[dict],
+    existing_topics: Mapping[tuple[str, int, str | None], str],
+) -> list[tuple[str, str, int, int]]:
+    """(topic_id, title, current, wanted) of the existing topics whose ``sort_order`` changed.
+
+    New topics are inserted at their position in structure.json, so an existing one
+    left at an old position would share it with a new topic. Reads only.
+    """
+    rows = _select_all(
+        "read topic positions",
+        lambda: client.table("topics").select("id, sort_order").eq("domain_id", domain_id),
+    )
+    current = {row["id"]: row.get("sort_order") for row in rows}
+    changes = []
+    for (topic, _), key in zip(_walk_topics(topics), _topic_keys(topics), strict=True):
+        topic_id = existing_topics.get(key)
+        if topic_id and "sort_order" in topic and current.get(topic_id) != topic["sort_order"]:
+            changes.append((topic_id, topic["title"], current.get(topic_id), topic["sort_order"]))
+    return changes
+
+
+def update_topic_positions(client: Any, changes: Iterable[tuple[str, str, int, int]]) -> int:
+    """Apply topic_position_changes(). Returns the number of topics moved."""
+    moved = 0
+    for topic_id, _title, _current, wanted in changes:
+        _execute(
+            "update topic position",
+            lambda: client.table("topics").update({"sort_order": wanted}).eq("id", topic_id),
+        )
+        moved += 1
+    return moved
+
+
 def find_existing_topics(
     client: Any, domain_id: str,
 ) -> tuple[dict[tuple[str, int, str | None], str], dict[str, str]]:
@@ -1293,7 +1337,7 @@ def insert_exercises(
     if update_mode and batch:
         topic_ids = sorted({row["topic_id"] for row in batch})
         if replace_chunks:
-            delete_practice_rows(client, topic_ids, {}, include_exercise_chunks=True)
+            delete_exercise_chunks(client, topic_ids)
         else:
             existing = fetch_chunk_ids(client, topic_ids)
             batch = [row for row in batch if (row["topic_id"], row["chunk_index"]) not in existing]
@@ -1656,40 +1700,106 @@ def plan_practice_rows(
     return rows
 
 
-def insert_practice_rows(client: Any, rows: PracticeRows, tables: Mapping[str, bool]) -> dict[str, int]:
-    """Insert planned practice rows into every present table; returns counts per key."""
+@dataclass
+class PracticeDiff:
+    """What brings one practice table in line with the planned rows."""
+
+    insert: list[dict] = field(default_factory=list)
+    kept: int = 0
+    relink: list[tuple[str, dict]] = field(default_factory=list)  # kept rows: (id, columns to update)
+    delete: list[str] = field(default_factory=list)
+
+
+# Columns that say where a practice row hangs, not what it says: a kept row gets them updated.
+PRACTICE_LINK_COLUMNS = ("chunk_id", "sort_order")
+
+
+def diff_practice_rows(existing: list[dict], planned: list[dict]) -> PracticeDiff:
+    """Pair planned rows with existing rows of the same topic and content.
+
+    Learner rows point at practice rows by id (reading_responses and
+    user_topic_card_dismissals are deleted with them, review_cards.source_card_id is
+    blanked), so a row that says the same thing must keep its id.
+    """
+    def key(row: dict, columns: Iterable[str]) -> str:
+        return json.dumps({c: row.get(c) for c in columns}, sort_keys=True, ensure_ascii=False)
+
+    def position(row: dict) -> int:
+        return row.get("sort_order") or 0
+
+    diff = PracticeDiff()
+    columns = sorted({c for row in planned for c in row} - {"id", *PRACTICE_LINK_COLUMNS})
+    unpaired: dict[str, deque[dict]] = defaultdict(deque)
+    for row in sorted(existing, key=position):
+        unpaired[key(row, columns)].append(row)
+    for row in sorted(planned, key=position):
+        candidates = unpaired.get(key(row, columns))
+        if not candidates:
+            diff.insert.append(row)
+            continue
+        old = candidates.popleft()
+        diff.kept += 1
+        changed = {c: row.get(c) for c in PRACTICE_LINK_COLUMNS if old.get(c) != row.get(c)}
+        if changed:
+            diff.relink.append((old["id"], changed))
+    diff.delete = [row["id"] for rows in unpaired.values() for row in rows]
+    return diff
+
+
+def fetch_practice_rows(client: Any, table: str, topic_ids: Iterable[str]) -> list[dict]:
+    """Every row of one practice table that belongs to the given topics."""
+    ids = sorted(topic_ids)
+    rows: list[dict] = []
+    for i in range(0, len(ids), BATCH_SIZE):
+        sub_ids = ids[i:i + BATCH_SIZE]
+        rows += _select_all(f"read {table}", lambda: client.table(table).select("*").in_("topic_id", sub_ids))
+    return rows
+
+
+def sync_practice_rows(
+    client: Any,
+    rows: PracticeRows,
+    tables: Mapping[str, bool],
+    existing_topic_ids: Iterable[str],
+) -> dict[str, int]:
+    """Write the planned practice rows, keeping the unchanged rows of existing topics.
+
+    Rows of ``existing_topic_ids`` that match no planned row are deleted. Exercise
+    chunks are not compared: the caller clears them first. Returns the number of rows
+    in place per key, kept ones included.
+    """
+    topic_ids = set(existing_topic_ids)
     counts = {key: 0 for key in rows.counts()}
+    kept = removed = 0
     for table in PRACTICE_TABLES:
-        if tables.get(table):
-            counts[table] = _insert_rows(client, table, getattr(rows, table))
+        if not tables.get(table):
+            continue
+        diff = diff_practice_rows(fetch_practice_rows(client, table, topic_ids), getattr(rows, table))
+        for i in range(0, len(diff.delete), BATCH_SIZE):
+            sub_ids = diff.delete[i:i + BATCH_SIZE]
+            _execute(f"delete old {table}", lambda: client.table(table).delete().in_("id", sub_ids))
+        for row_id, values in diff.relink:
+            _execute(f"relink {table}", lambda: client.table(table).update(values).eq("id", row_id))
+        counts[table] = diff.kept + _insert_rows(client, table, diff.insert)
+        kept += diff.kept
+        removed += len(diff.delete)
     counts["exercise_chunks"] = _insert_rows(client, "content_chunks", rows.exercise_chunks)
+    if kept or removed:
+        console.print(f"  [yellow]↻[/] Practice rows of existing topics: {kept} unchanged and kept, {removed} removed")
     return counts
 
 
-def delete_practice_rows(
-    client: Any,
-    topic_ids: list[str],
-    tables: Mapping[str, bool],
-    include_exercise_chunks: bool = False,
-) -> dict[str, int]:
-    """Delete practice rows of the given topics from every present table (+ exercise chunks)."""
-    deleted = {table: 0 for table in PRACTICE_TABLES}
-    deleted["exercise_chunks"] = 0
+def delete_exercise_chunks(client: Any, topic_ids: list[str]) -> int:
+    """Delete the exercises stored as content_chunks rows of the given topics."""
+    deleted = 0
     for i in range(0, len(topic_ids), BATCH_SIZE):
         sub_ids = topic_ids[i:i + BATCH_SIZE]
-        for table in PRACTICE_TABLES:
-            if tables.get(table):
-                result = _execute(
-                    f"delete old {table}", lambda: client.table(table).delete().in_("topic_id", sub_ids),
-                )
-                deleted[table] += len(result.data or [])
-        if include_exercise_chunks:
-            result = _execute(
-                "delete old exercise chunks",
-                lambda: client.table("content_chunks").delete().in_("topic_id", sub_ids)
-                .gte("chunk_index", EXERCISE_CHUNK_OFFSET),
-            )
-            deleted["exercise_chunks"] += len(result.data or [])
+        result = _execute(
+            "delete old exercise chunks",
+            lambda: client.table("content_chunks").delete().in_("topic_id", sub_ids)
+            .gte("chunk_index", EXERCISE_CHUNK_OFFSET),
+        )
+        deleted += len(result.data or [])
     return deleted
 
 
@@ -1755,6 +1865,69 @@ def _print_plan(
         console.print(f"  {table:<28}{count:>6}{note}")
     if skipped_tables:
         console.print(f"  skipped_tables: {skipped_tables}")
+
+
+@dataclass
+class UpdatePlan:
+    """What an ``--update`` run would do to the target: per table (new, kept, removed)."""
+
+    rows: dict[str, tuple[int, int, int]] = field(default_factory=dict)
+    moved: list[tuple[str, str, int, int]] = field(default_factory=list)
+
+
+def plan_update(
+    client: Any,
+    slug: str,
+    topics: list[dict],
+    chunks: list[dict],
+    practice: PracticeContent,
+    tables: Mapping[str, bool],
+    replace_chunks: bool,
+) -> UpdatePlan:
+    """Compare the curriculum with what the target holds. Reads only."""
+    plan = UpdatePlan()
+    found = _execute("read domain", lambda: client.table("domains").select("id").eq("slug", slug)).data
+    existing = find_existing_topics(client, found[0]["id"])[0] if found else {}
+    if found:
+        plan.moved = topic_position_changes(client, found[0]["id"], topics, existing)
+
+    # A topic the run would insert has no id yet: its title stands in for it.
+    path_to_id = {
+        topic["title"]: existing.get(key) or topic["title"]
+        for (topic, _), key in zip(_walk_topics(topics), _topic_keys(topics), strict=True)
+    }
+    own = {existing[key] for key in _topic_keys(topics) if key in existing}
+    plan.rows["topics"] = (_count_topics(topics) - len(own), len(own), 0)
+
+    old_chunks = fetch_chunk_ids(client, sorted(own))
+    wanted = {
+        (topic_id, chunk.get("chunk_index", 0)) for chunk in chunks
+        if chunk.get("content", "").strip() and (topic_id := resolve_topic(path_to_id, chunk.get("topic_path")))
+    }
+    refreshed = {topic_id for topic_id, _ in wanted} if replace_chunks else set()
+    kept_chunks = {key: cid for key, cid in old_chunks.items() if key[0] not in refreshed}
+    dropped_chunk_ids = set(old_chunks.values()) - set(kept_chunks.values())
+    plan.rows["content_chunks"] = (len(wanted - set(kept_chunks)), len(kept_chunks), len(dropped_chunk_ids))
+
+    planned = plan_practice_rows(practice, topics, path_to_id, kept_chunks, tables)
+    for table in PRACTICE_TABLES:
+        if not tables.get(table):
+            continue
+        old = fetch_practice_rows(client, table, planned.topic_ids & own)
+        # The database deletes a page's reading questions together with the page.
+        left = [r for r in old if table != "reading_questions" or r.get("chunk_id") not in dropped_chunk_ids]
+        diff = diff_practice_rows(left, getattr(planned, table))
+        plan.rows[table] = (len(diff.insert), diff.kept, len(diff.delete) + len(old) - len(left))
+    return plan
+
+
+def _print_update_plan(plan: UpdatePlan) -> None:
+    console.print("\n[bold]Compared with the target[/] (objectives and prerequisites are always rewritten):")
+    console.print(f"  {'':<28}{'new':>8}{'kept':>8}{'removed':>9}")
+    for table, (new, kept, removed) in plan.rows.items():
+        console.print(f"  {table:<28}{new:>8}{kept:>8}{removed:>9}")
+    for _, title, current, wanted in plan.moved:
+        console.print(f"  position {current} → {wanted}: {escape(title)}")
 
 
 def _mode_name(update_mode: bool, replace_chunks: bool) -> str:
@@ -1956,6 +2129,8 @@ def _upload_curriculum(
         }
         row_counts["exercise_chunks"] += sum(len(e.get("exercises") or []) for e in raw_exercises)
         _print_plan(target, owner_type, owner_id, slug, row_counts, skipped_tables)
+        if update_mode:
+            _print_update_plan(plan_update(client, slug, topics, chunks, practice, tables, replace_chunks))
         return build_upload_result(
             domain_id=None, target=target, owner_type=owner_type, owner_id=owner_id,
             update_mode=_mode_name(update_mode, replace_chunks), skipped_tables=skipped_tables,
@@ -2009,6 +2184,10 @@ def _upload_curriculum(
         client, domain_id, topics, level_map=level_map, existing_topics=existing_topics,
     )
     topics_inserted = len(path_to_id) - topics_skipped
+    if existing_topics:
+        moved = update_topic_positions(client, topic_position_changes(client, domain_id, topics, existing_topics))
+        if moved:
+            console.print(f"  [green]✓[/] {moved} existing topics moved to their new position")
     console.print(f"  [green]✓[/] {topics_inserted} topics inserted")
     if topics_skipped:
         console.print(f"  [yellow]→[/] {topics_skipped} topics already existed")
@@ -2047,13 +2226,13 @@ def _upload_curriculum(
     practice_counts: dict[str, int] = {}
     if practice.lessons:
         rows = plan_practice_rows(practice, topics, path_to_id, chunk_result.chunk_ids, tables, fallback_book_id)
+        stale: list[str] = []
         if update_mode and existing_topics:
             stale = sorted(rows.topic_ids & set(existing_topics.values()))
-            if stale:
-                deleted = delete_practice_rows(client, stale, tables, include_exercise_chunks=not tables.get("topic_exercises"))
-                console.print(f"  [yellow]↻[/] Cleared practice rows of {len(stale)} existing topics: {deleted}")
-        console.print("  Inserting practice content...")
-        practice_counts = insert_practice_rows(client, rows, tables)
+            if stale and not tables.get("topic_exercises"):
+                delete_exercise_chunks(client, stale)
+        console.print("  Writing practice content...")
+        practice_counts = sync_practice_rows(client, rows, tables, stale)
         console.print(
             f"  [green]✓[/] {practice_counts['reading_questions']} reading questions, "
             f"{practice_counts['topic_questions']} quiz questions, {practice_counts['topic_cards']} cards, "
@@ -2117,19 +2296,16 @@ def clear_objectives_and_prerequisites(client: Any, topic_ids: Iterable[str]) ->
     return deleted
 
 
-def clear_enrichment_data(client: Any, domain_id: str, tables: Mapping[str, bool] | None = None) -> dict[str, int]:
-    """Delete all enrichment data of a domain: objectives, prerequisites, exercise chunks
-    and, for every present practice table, its rows. Returns counts of deleted items."""
-    rows = _select_all("read topics", lambda: client.table("topics").select("id").eq("domain_id", domain_id))
-    topic_ids = [row["id"] for row in rows]
+def clear_enrichment_data(client: Any, topic_ids: list[str]) -> dict[str, int]:
+    """Delete the objectives, prerequisites and exercise chunks of the given topics.
+
+    Practice rows are left to sync_practice_rows(). Returns counts of deleted items."""
     deleted = {"objectives": 0, "prerequisites": 0, "exercises": 0}
     if not topic_ids:
         return deleted
 
     deleted.update(clear_objectives_and_prerequisites(client, topic_ids))
-    practice_deleted = delete_practice_rows(client, topic_ids, tables or {}, include_exercise_chunks=True)
-    deleted["exercises"] = practice_deleted.pop("exercise_chunks")
-    deleted.update(practice_deleted)
+    deleted["exercises"] = delete_exercise_chunks(client, topic_ids)
     return deleted
 
 
@@ -2149,7 +2325,7 @@ def enrich_curriculum(
     except TransientUploadError as e:
         raise _stopped(
             e, state,
-            "The enrichment is incomplete: old objectives, prerequisites and practice rows may already be cleared.",
+            "The enrichment is incomplete: old objectives, prerequisites and exercises may already be cleared.",
             "Run the same command again to finish it.",
         ) from e
 
@@ -2192,7 +2368,7 @@ def _enrich_curriculum(
 
     console.print("  Clearing existing enrichment data...")
     state.writing = True
-    cleared = clear_enrichment_data(client, domain_id, tables)
+    cleared = clear_enrichment_data(client, sorted(id_to_title))
     if any(v > 0 for v in cleared.values()):
         console.print(f"    Cleared: {cleared}")
 
@@ -2212,11 +2388,11 @@ def _enrich_curriculum(
         console.print(f"  [green]✓[/] {exercise_chunks} exercises inserted")
 
     practice_counts: dict[str, int] = {}
-    if practice.lessons:
+    if lesson_mode:
         chunk_ids = fetch_chunk_ids(client, list(path_to_id.values()))
         rows = plan_practice_rows(practice, topics, path_to_id, chunk_ids, tables)
-        console.print("  Inserting practice content...")
-        practice_counts = insert_practice_rows(client, rows, tables)
+        console.print("  Writing practice content...")
+        practice_counts = sync_practice_rows(client, rows, tables, id_to_title)
         console.print(f"  [green]✓[/] practice content: {practice_counts}")
 
     result = build_upload_result(
@@ -2254,7 +2430,7 @@ def _add_upload_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--update", action="store_true",
                         help="Incremental update: skip existing topics, add only new ones")
     parser.add_argument("--replace-chunks", action="store_true",
-                        help="With --update: replace chunk content (and practice rows) for existing topics")
+                        help="With --update: replace the pages of existing topics (also deletes learners' answers to their reading questions)")
     parser.add_argument("--dry-run", action="store_true",
                         help="Print the plan (row counts per table, target, owner) and write nothing")
 
